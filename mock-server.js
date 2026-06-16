@@ -27,6 +27,20 @@ let nextPetId = 4;
 let nextOrderId = 3;
 let nextUserId = 3;
 
+const ADMIN_TOKEN = 'admin-token-12345';
+
+function requireAuth(req, res, next) {
+  const authHeader = req.headers['authorization'];
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ code: 401, message: 'Unauthorized', details: 'Missing or invalid Authorization header' });
+  }
+  const token = authHeader.slice(7);
+  if (token !== ADMIN_TOKEN) {
+    return res.status(401).json({ code: 401, message: 'Unauthorized', details: 'Invalid token' });
+  }
+  next();
+}
+
 function validatePet(pet) {
   if (!pet.name || typeof pet.name !== 'string' || pet.name.length === 0) {
     return 'Pet name is required and must be a non-empty string';
@@ -290,6 +304,22 @@ app.delete('/orders/:orderId', deleteOrder);
 app.post('/users', createUser);
 app.get('/users/:username', getUserByName);
 
+app.get('/admin/stats', requireAuth, (req, res) => {
+  res.json({
+    totalPets: pets.length,
+    totalOrders: orders.length,
+    totalUsers: users.length,
+    nextPetId,
+    nextOrderId,
+    nextUserId,
+    uptime: process.uptime()
+  });
+});
+
+app.head('/admin/stats', requireAuth, (req, res) => {
+  res.status(200).send();
+});
+
 app.all('*', (req, res) => {
   res.status(404).json({ code: 404, message: 'Not found', details: `Endpoint ${req.method} ${req.path} not found` });
 });
@@ -309,4 +339,6 @@ app.listen(PORT, () => {
   console.log(`  DELETE /orders/:orderId`);
   console.log(`  POST   /users`);
   console.log(`  GET    /users/:username`);
+  console.log(`  GET    /admin/stats (requires Bearer token)`);
+  console.log(`  HEAD   /admin/stats (requires Bearer token)`);
 });

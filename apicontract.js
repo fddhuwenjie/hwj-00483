@@ -3,15 +3,39 @@
 const { Command } = require('commander');
 const fs = require('fs');
 const path = require('path');
+const { execSync } = require('child_process');
 
 const parser = require('./lib/parser');
 const testGenerator = require('./lib/testGenerator');
 const testRunner = require('./lib/testRunner');
 const reporter = require('./lib/reporter');
+const auth = require('./lib/auth');
+const { mergeAuthOptions } = require('./lib/auth');
+const differ = require('./lib/differ');
 
 const program = new Command();
 
 let lastResults = null;
+
+function openInBrowser(filePath) {
+  const absolutePath = path.resolve(filePath);
+  const fileUrl = 'file://' + absolutePath;
+  
+  try {
+    const platform = process.platform;
+    if (platform === 'darwin') {
+      execSync(`open "${fileUrl}"`);
+    } else if (platform === 'win32') {
+      execSync(`start "" "${fileUrl}"`);
+    } else {
+      execSync(`xdg-open "${fileUrl}"`);
+    }
+    return true;
+  } catch (error) {
+    console.error('⚠️  Failed to open browser:', error.message);
+    return false;
+  }
+}
 
 program
   .name('apicontract')
@@ -86,6 +110,17 @@ program
   .option('--no-markdown', 'Disable Markdown report')
   .option('--no-json', 'Disable JSON report')
   .option('--filter <pattern>', 'Filter tests by pattern')
+  .option('--auth-type <type>', 'Authentication type: bearer, basic, apikey')
+  .option('--auth-token <token>', 'Bearer token for bearer auth')
+  .option('--auth-user <user>', 'Username for basic auth')
+  .option('--auth-pass <pass>', 'Password for basic auth')
+  .option('--auth-key <key>', 'API key for apikey auth')
+  .option('--auth-header <header-name>', 'Header name for apikey auth', 'X-API-Key')
+  .option('--auth-config <file>', 'JSON file with auth configuration')
+  .option('--isolated', 'Enable isolated test data with setup/teardown')
+  .option('--plugins <dir>', 'Directory containing plugin files (can be used multiple times)', (val, arr) => { arr.push(val); return arr; }, [])
+  .option('--html', 'Generate HTML report')
+  .option('--open', 'Open report in browser after generation')
   .action(async (openapiFile, options) => {
     try {
       console.log('\n📄 Parsing OpenAPI specification...');
@@ -118,10 +153,26 @@ program
       
       console.log(`\n🚀 Running tests against ${options.baseUrl}...`);
       console.log(`⏱️  Timeout: ${options.timeout}ms`);
+      
+      const authOpts = mergeAuthOptions(options);
+      if (authOpts.authType) {
+        console.log(`🔐 Auth type: ${authOpts.authType}`);
+      }
+      if (options.plugins && options.plugins.length > 0) {
+        console.log(`🔌 Plugins: ${options.plugins.join(', ')}`);
+      }
       console.log('');
       
       const results = await testRunner.runAllTests(testSuite, options.baseUrl, {
         timeout: parseInt(options.timeout),
+        authType: authOpts.authType,
+        authToken: authOpts.authToken,
+        authUser: authOpts.authUser,
+        authPass: authOpts.authPass,
+        authKey: authOpts.authKey,
+        authHeader: authOpts.authHeader,
+        isolated: options.isolated,
+        plugins: options.plugins,
         beforeEachTest: async (testCase) => {
           const statusIcon = testCase.type === 'success' ? '✨' : testCase.type === 'not_found' ? '🔍' : '⚠️ ';
           process.stdout.write(`  ${statusIcon} ${testCase.description}... `);
@@ -147,12 +198,23 @@ program
         junit: options.junit,
         markdown: options.markdown,
         json: options.json,
+        html: options.html,
         suiteName: `${parsedAPI.info.title} - Contract Tests`
       });
       
       console.log('\n📊 Reports generated:');
       for (const report of reports) {
         console.log(`   • ${report.type.toUpperCase()}: ${report.path}`);
+      }
+      
+      if (options.open) {
+        const htmlReport = reports.find(r => r.type === 'html');
+        if (htmlReport) {
+          console.log('\n🌐 Opening HTML report in browser...');
+          openInBrowser(htmlReport.path);
+        } else {
+          console.log('\n⚠️  No HTML report generated. Use --html to generate HTML report.');
+        }
       }
       
       const exitCode = results.failed > 0 ? 1 : 0;
@@ -180,7 +242,9 @@ program
   .option('--junit', 'Generate JUnit XML report')
   .option('--markdown', 'Generate Markdown report')
   .option('--json', 'Generate JSON report')
+  .option('--html', 'Generate HTML report')
   .option('--all', 'Generate all report formats', true)
+  .option('--open', 'Open HTML report in browser after generation')
   .action(async (options) => {
     try {
       let results = null;
@@ -205,12 +269,23 @@ program
       const reports = reporter.writeReports(results, outputDir, {
         junit: options.all || options.junit,
         markdown: options.all || options.markdown,
-        json: options.all || options.json
+        json: options.all || options.json,
+        html: options.html
       });
       
       console.log('\n✅ Reports generated:');
       for (const report of reports) {
         console.log(`   • ${report.type.toUpperCase()}: ${report.path}`);
+      }
+      
+      if (options.open) {
+        const htmlReport = reports.find(r => r.type === 'html');
+        if (htmlReport) {
+          console.log('\n🌐 Opening HTML report in browser...');
+          openInBrowser(htmlReport.path);
+        } else {
+          console.log('\n⚠️  No HTML report generated. Use --html to generate HTML report.');
+        }
       }
       
       console.log('');
@@ -307,6 +382,108 @@ program
       
     } catch (error) {
       console.error('\n❌ Validation failed:', error.message);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('auth')
+  .description('Verify authentication configuration')
+  .option('--base-url <url>', 'Base URL of the API', 'http://localhost:3000')
+  .option('--auth-type <type>', 'Authentication type: bearer, basic, apikey')
+  .option('--auth-token <token>', 'Bearer token for bearer auth')
+  .option('--auth-user <user>', 'Username for basic auth')
+  .option('--auth-pass <pass>', 'Password for basic auth')
+  .option('--auth-key <key>', 'API key for apikey auth')
+  .option('--auth-header <header-name>', 'Header name for apikey auth', 'X-API-Key')
+  .option('--auth-config <file>', 'JSON file with auth configuration')
+  .action(async (options) => {
+    try {
+      console.log('\n🔐 Verifying authentication configuration...');
+      console.log(`📍 Base URL: ${options.baseUrl}`);
+      
+      const authOpts = mergeAuthOptions(options);
+      
+      if (!authOpts.authType) {
+        console.log('\n⚠️  No auth type specified. Use --auth-type to specify: bearer, basic, apikey');
+        console.log('');
+        console.log('Examples:');
+        console.log('  apicontract auth --auth-type bearer --auth-token mytoken');
+        console.log('  apicontract auth --auth-type basic --auth-user admin --auth-pass secret');
+        console.log('  apicontract auth --auth-type apikey --auth-key mykey --auth-header X-API-Key');
+        console.log('  apicontract auth --auth-config auth.json');
+        process.exit(1);
+      }
+      
+      console.log(`🔑 Auth type: ${authOpts.authType}`);
+      console.log('');
+      console.log('📡 Sending HEAD request to /admin/stats...');
+      
+      const result = await auth.verifyAuth(options.baseUrl, authOpts);
+      
+      console.log('');
+      
+      if (result.error) {
+        console.log('❌ Connection error:', result.error);
+        process.exit(1);
+      }
+      
+      console.log(`📊 Response status: ${result.status}`);
+      console.log('');
+      
+      if (result.authorized) {
+        console.log('✅ Authentication successful!');
+        console.log('   The credentials are valid.');
+      } else if (result.status === 401 || result.status === 403) {
+        console.log('❌ Authentication failed!');
+        console.log('   Server returned 401/403 - check your credentials.');
+        process.exit(1);
+      } else if (result.status === 404) {
+        console.log('⚠️  /admin/stats endpoint not found (404)');
+        console.log('   The auth endpoint may not be available on this server.');
+        process.exit(1);
+      } else {
+        console.log(`⚠️  Unexpected response: ${result.status}`);
+      }
+      
+      console.log('');
+      
+    } catch (error) {
+      console.error('\n❌ Error:', error.message);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('diff <openapiV1> <openapiV2>')
+  .description('Compare two OpenAPI specification versions')
+  .option('-f, --format <format>', 'Output format: console, json, markdown', 'console')
+  .option('-o, --output <file>', 'Output file (for json/markdown formats)')
+  .action((openapiV1, openapiV2, options) => {
+    try {
+      console.log('\n📄 Comparing OpenAPI specifications...');
+      console.log(`   V1: ${openapiV1}`);
+      console.log(`   V2: ${openapiV2}`);
+      console.log('');
+      
+      const diffResult = differ.compareOpenAPI(openapiV1, openapiV2);
+      
+      const output = differ.formatDiff(diffResult, options.format);
+      
+      if (options.output) {
+        const outputPath = path.resolve(options.output);
+        fs.writeFileSync(outputPath, output);
+        console.log(`💾 Diff report saved to: ${outputPath}`);
+      } else {
+        console.log(output);
+      }
+      
+      if (diffResult.breakingChanges > 0) {
+        console.log(`⚠️  Found ${diffResult.breakingChanges} breaking change(s)`);
+      }
+      
+    } catch (error) {
+      console.error('\n❌ Error:', error.message);
       process.exit(1);
     }
   });
